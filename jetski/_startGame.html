@@ -1,0 +1,613 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+ <meta charset="UTF-8">
+ <title>Chesky Jet Ski</title>
+ <style>
+ body {margin:0; background:#82d9ff; overflow:hidden;}
+ canvas {display:block; margin:auto; background:#82d9ff; box-shadow:0 0 32px #5ec7e0; position:relative; z-index:1;}
+ #restartBtn, #startBtn {
+   display:none; position:absolute; left:50%; top:54%; transform:translate(-50%, -50%);
+   font-size:2em; background:#ff6c6c; color:white; border:none; border-radius:10px;
+   padding:16px 42px; cursor:pointer; z-index:2; box-shadow:0 4px 16px #e51050aa;
+ }
+ #startBtn {top:57%;}
+ #muteBtn {
+   position:absolute; top:18px; right:36px; padding:12px 35px;
+   font-size:1.3em; background:#1671b9; color:white; border:none; border-radius:14px;
+   cursor:pointer; z-index:10; box-shadow:0 2px 12px #166bb985;
+ }
+ </style>
+</head>
+<body>
+ <canvas id="gameCanvas" width="1000" height="700"></canvas>
+ <button id="startBtn">Start Game</button>
+ <button id="restartBtn">Restart Game</button>
+ <button id="muteBtn">🔊 Mute</button>
+ <audio id="music" src="music.mp3" preload="auto" loop></audio>
+ <audio id="pointPlusSound" src="pointPlus.mp3" preload="auto"></audio>
+ <audio id="pointMinusSound" src="pointMinus.mp3" preload="auto"></audio>
+ <audio id="quackSound" src="quack.mp3" preload="auto"></audio>
+ <audio id="powerupSound" src="powerup.mp3" preload="auto"></audio>
+ <script>
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+const restartBtn = document.getElementById('restartBtn');
+const startBtn = document.getElementById('startBtn');
+const muteBtn = document.getElementById('muteBtn');
+
+// Sound Effects and Music
+const pointPlusSound = document.getElementById('pointPlusSound');
+const pointMinusSound = document.getElementById('pointMinusSound');
+const music = document.getElementById('music');
+const quackSound = document.getElementById('quackSound');
+const powerupSound = document.getElementById('powerupSound');
+
+// Mute/Unmute logic
+let isMuted = false;
+function setMute(mute) {
+  isMuted = mute;
+  music.muted = isMuted;
+  pointPlusSound.muted = isMuted;
+  pointMinusSound.muted = isMuted;
+  quackSound.muted = isMuted;
+  powerupSound.muted = isMuted;
+  muteBtn.textContent = isMuted ? "🔇 Unmute" : "🔊 Mute";
+  if (isMuted) {
+    music.pause();
+  } else {
+    if (gameState === "splash" || gameState === "playing") {
+      try { music.play(); } catch(e) {}
+    }
+  }
+}
+muteBtn.onclick = () => setMute(!isMuted);
+
+// Asset references
+const images = {
+  intro: 'Intro.png',
+  jetski: 'jetski.png',
+  points: 'points.png',
+  turtle: 'turtle.png',
+  seagull: 'seagull.png'
+};
+const assets = {};
+
+const PLAYER_GROUND_Y = 520;
+const PLAYER_WIDTH = 260;
+const PLAYER_HEIGHT = 200;
+const PLAYER_DRAW_X = Math.floor(canvas.width * 0.25);
+
+const POINT_COLLISION_RADIUS = 22;
+
+let gameState = 'splash';
+let player = {
+  x: 0,
+  y: PLAYER_GROUND_Y,
+  vy: 0,
+  width: PLAYER_WIDTH,
+  height: PLAYER_HEIGHT,
+  jumping: false,
+  rot: 0,
+  gravity: 1.2,
+  jumpPower: -18
+};
+let score = 0;
+let bgWaveOffset = 0;
+let worldOffset = 0;
+let timer = 60;
+let lastTime = null;
+let points = [];
+let nextPointX = canvas.width + 100;
+
+let jumpHangTime = 750;
+let jumpApexReached = false;
+let jumpHangStart = 0;
+
+let imagesLoaded = false;
+
+function loadImages(imageList, callback) {
+  let loaded = 0;
+  let total = Object.keys(imageList).length;
+  for (let key in imageList) {
+    let img = new Image();
+    img.src = imageList[key];
+    img.onload = () => {
+      assets[key] = img;
+      loaded++;
+      if (loaded === total) callback();
+    };
+    img.onerror = () => {
+      console.error('Failed to load:', img.src);
+    };
+  }
+}
+
+loadImages(images, () => {
+  imagesLoaded = true;
+  startMusicForState();
+  gameLoop();
+  startBtn.style.display = 'block';
+});
+
+function startMusicForState() {
+  if (isMuted) return;
+  if (gameState === 'splash' || gameState === 'playing') {
+    try {
+      music.currentTime = 0;
+      music.play();
+    } catch (e) {}
+  }
+}
+
+function spawnPoint(x) {
+  const isSpecial = Math.random() < 0.1;
+  if (Math.random() < 0.5) {
+    const isTurtle = Math.random() < 0.2;
+    return {
+      x,
+      y: PLAYER_GROUND_Y + 82,
+      type: 'ground',
+      collected: false,
+      special: isSpecial,
+      enemy: isTurtle ? 'turtle' : null,
+      spinState: null,
+      bounceState: null
+    };
+  } else {
+    const isSeagull = Math.random() < 0.2;
+    return {
+      x,
+      y: PLAYER_GROUND_Y - 80,
+      type: 'air',
+      collected: false,
+      special: isSpecial,
+      enemy: isSeagull ? 'seagull' : null,
+      spinState: null,
+      bounceState: null
+    };
+  }
+}
+
+function isPointCollectible(point) {
+  if (point.type === 'ground') return !player.jumping;
+  if (point.type === 'air') return player.jumping;
+  return false;
+}
+
+function initGame() {
+  score = 0;
+  player.x = 0;
+  player.y = PLAYER_GROUND_Y;
+  player.vy = 0;
+  player.jumping = false;
+  player.rot = 0;
+  bgWaveOffset = 0;
+  worldOffset = 0;
+  timer = 60;
+  lastTime = Date.now();
+  points = [];
+  nextPointX = canvas.width + 100;
+  jumpApexReached = false;
+  jumpHangStart = 0;
+  for (let i = 0; i < 8; i++) {
+    points.push(spawnPoint(canvas.width + i * 220));
+    nextPointX = points[points.length - 1].x + 220;
+  }
+}
+
+document.addEventListener('keydown', (e) => {
+  if (gameState === 'splash' && imagesLoaded && (e.code === 'Space')) {
+    gameState = 'playing';
+    startBtn.style.display = 'none';
+    initGame();
+    timer = 60;
+    lastTime = Date.now();
+    startMusicForState();
+  } else if (gameState === 'playing') {
+    if (e.code === 'Space' && !player.jumping) {
+      player.vy = player.jumpPower;
+      player.jumping = true;
+      player.rot = -35 * Math.PI / 180;
+      jumpApexReached = false;
+      jumpHangStart = 0;
+    }
+  }
+});
+
+startBtn.onclick = () => {
+  if (imagesLoaded && gameState === 'splash') {
+    gameState = 'playing';
+    startBtn.style.display = 'none';
+    initGame();
+    timer = 60;
+    lastTime = Date.now();
+    startMusicForState();
+  }
+};
+
+// --- TOUCH AND MOUSE SUPPORT ---
+// Tap or click the canvas to jump/start game (mobile + desktop)
+canvas.addEventListener('touchstart', function (e) {
+  e.preventDefault();
+  if (gameState === 'splash' && imagesLoaded) {
+    gameState = 'playing';
+    startBtn.style.display = 'none';
+    initGame();
+    timer = 60;
+    lastTime = Date.now();
+    startMusicForState();
+  } else if (gameState === 'playing') {
+    if (!player.jumping) {
+      player.vy = player.jumpPower;
+      player.jumping = true;
+      player.rot = -35 * Math.PI / 180;
+      jumpApexReached = false;
+      jumpHangStart = 0;
+    }
+  }
+}, { passive: false });
+
+canvas.addEventListener('mousedown', function (e) {
+  // Only react to left mouse button (primary click)
+  if (e.button !== 0) return;
+  if (gameState === 'splash' && imagesLoaded) {
+    gameState = 'playing';
+    startBtn.style.display = 'none';
+    initGame();
+    timer = 60;
+    lastTime = Date.now();
+    startMusicForState();
+  } else if (gameState === 'playing') {
+    if (!player.jumping) {
+      player.vy = player.jumpPower;
+      player.jumping = true;
+      player.rot = -35 * Math.PI / 180;
+      jumpApexReached = false;
+      jumpHangStart = 0;
+    }
+  }
+});
+
+function drawOceanWaves() {
+  bgWaveOffset -= 2;
+  let offset = worldOffset;
+  ctx.save();
+  ctx.translate((bgWaveOffset - offset) % 200, 0);
+  for (let i = -2; i < 8; i++) {
+    ctx.beginPath();
+    ctx.moveTo(i * 200, 620);
+    for (let j = 0; j < 5; j++) {
+      ctx.bezierCurveTo(
+        i * 200 + j * 40 + 10, 620 - ((j % 2) ? 30 : 0),
+        i * 200 + j * 40 + 30, 620,
+        i * 200 + j * 40 + 40, 620
+      );
+    }
+    ctx.lineTo(i * 200 + 200, 700);
+    ctx.lineTo(i * 200, 700);
+    ctx.closePath();
+    ctx.fillStyle = "#53b6e3";
+    ctx.fill();
+    ctx.strokeStyle = "#0b7bb3";
+    ctx.stroke();
+  }
+  ctx.restore();
+  if (bgWaveOffset < -200) bgWaveOffset = 0;
+}
+
+function updateTimer() {
+  if (gameState !== 'playing') return;
+  let now = Date.now();
+  let elapsed = (now - lastTime) / 1000;
+  lastTime = now;
+  timer -= elapsed;
+  if (timer <= 0) {
+    timer = 0;
+    gameState = 'timedout';
+    showRestart();
+  }
+}
+
+function showRestart() {
+  restartBtn.style.display = 'block';
+}
+function hideRestart() {
+  restartBtn.style.display = 'none';
+}
+restartBtn.onclick = () => {
+  hideRestart();
+  gameState = 'playing';
+  initGame();
+  startMusicForState();
+};
+
+function spawnNewPoints() {
+  while (nextPointX < worldOffset + canvas.width + 300) {
+    points.push(spawnPoint(nextPointX));
+    nextPointX += 220 + Math.random() * 80;
+  }
+}
+
+function isPointColliding(px, py) {
+  const playerCenterX = PLAYER_DRAW_X + player.width / 2;
+  const playerCenterY = player.y + player.height / 2;
+  const pointCenterX = px + 25;
+  const pointCenterY = py + 25;
+  const dx = playerCenterX - pointCenterX;
+  const dy = playerCenterY - pointCenterY;
+  const distance = Math.sqrt(dx * dx + dy * dy);
+  return distance < POINT_COLLISION_RADIUS;
+}
+
+function gameLoop() {
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+  if (gameState === 'splash' || gameState === 'loading') {
+    if (assets.intro) {
+      ctx.drawImage(assets.intro, 0, 0, canvas.width, canvas.height);
+    }
+    ctx.font = "bold 72px 'Press Start 2P', sans-serif";
+    ctx.fillStyle = "#ff6c6c";
+    ctx.textAlign = "center";
+    ctx.fillText("CHESKY JET SKI", canvas.width / 2, 110);
+    ctx.font = "bold 36px 'Press Start 2P', sans-serif";
+    ctx.fillStyle = "#fff";
+    ctx.fillText("Press SPACE or Start to begin", canvas.width / 2, canvas.height / 2 + 120);
+    startBtn.style.display = 'block';
+    hideRestart();
+    if (!isMuted && music.paused) startMusicForState();
+  }
+  else if (gameState === 'playing') {
+    player.x += 4;
+    worldOffset += 4;
+
+    if (player.jumping) {
+      if (!jumpApexReached) {
+        player.y += player.vy;
+        player.vy += player.gravity;
+        if (player.vy > 0) {
+          jumpApexReached = true;
+          jumpHangStart = performance.now();
+          player.vy = 0;
+        }
+      } else {
+        if (performance.now() - jumpHangStart < jumpHangTime) {
+        } else {
+          player.vy += player.gravity;
+          player.y += player.vy;
+        }
+      }
+      if (player.y >= PLAYER_GROUND_Y) {
+        player.y = PLAYER_GROUND_Y;
+        player.vy = 0;
+        player.jumping = false;
+        player.rot = 0;
+        jumpApexReached = false;
+        jumpHangStart = 0;
+      }
+    } else {
+      if (player.y < PLAYER_GROUND_Y) {
+        player.vy += player.gravity;
+        player.y += player.vy;
+        if (player.y >= PLAYER_GROUND_Y) {
+          player.y = PLAYER_GROUND_Y;
+          player.vy = 0;
+          player.rot = 0;
+        }
+      }
+    }
+
+    drawOceanWaves();
+    spawnNewPoints();
+
+    points.forEach(point => {
+      let px = point.x - worldOffset;
+      if (point.bounceState) {
+        point.bounceState.rot += point.bounceState.spinSpeed;
+        point.y += point.bounceState.vy;
+        px += point.bounceState.vx;
+        point.bounceState.vy += 0.5;
+        point.bounceState.time += 1;
+        ctx.save();
+        ctx.globalAlpha = Math.max(1 - point.bounceState.time / 50, 0);
+        ctx.translate(px + 25, point.y + 25);
+        ctx.rotate(point.bounceState.rot);
+        let img = assets.points;
+        if (point.enemy === 'turtle') img = assets.turtle;
+        if (point.enemy === 'seagull') img = assets.seagull;
+        ctx.drawImage(img, -25, -25, 50, 50);
+        ctx.restore();
+        if (point.bounceState.time > 50 || px < -70 || px > canvas.width + 70 || point.y > canvas.height + 70) {
+          point.toRemove = true;
+        }
+        return;
+      }
+
+      if (
+        ((!point.collected && px > -50 && px < canvas.width + 50) ||
+         (point.enemy === 'seagull' && point.spinState))
+      ) {
+        if (point.special && !point.enemy && !point.collected) {
+          ctx.save();
+          ctx.globalAlpha = 0.6;
+          ctx.beginPath();
+          ctx.arc(px + 25, point.y + 25, 35, 0, Math.PI * 2);
+          ctx.fillStyle = 'gold';
+          ctx.shadowColor = 'yellow';
+          ctx.shadowBlur = 30;
+          ctx.fill();
+          ctx.restore();
+        }
+
+        if (point.enemy === 'seagull' && point.spinState) {
+          point.spinState.rot += point.spinState.spinSpeed;
+          point.y += point.spinState.vy;
+          px += point.spinState.vx;
+          point.spinState.time += 1;
+          ctx.save();
+          ctx.translate(px + 25, point.y + 25);
+          ctx.rotate(point.spinState.rot);
+          ctx.drawImage(assets.seagull, -25, -25, 50, 50);
+          ctx.restore();
+          if (point.spinState.time > 60 || px > canvas.width || point.y < -50) {
+            point.toRemove = true;
+          }
+        }
+        else if (point.enemy === 'turtle' && !point.collected && assets.turtle) {
+          ctx.drawImage(assets.turtle, px, point.y, 50, 50);
+        } else if (point.enemy === 'seagull' && !point.collected && assets.seagull) {
+          ctx.drawImage(assets.seagull, px, point.y, 50, 50);
+        } else if (!point.enemy && !point.collected && assets.points) {
+          ctx.drawImage(assets.points, px, point.y, 50, 50);
+        }
+        if (!point.collected && isPointColliding(px, point.y) && isPointCollectible(point)) {
+          if (point.enemy === 'turtle') {
+            point.collected = true;
+            score -= 5;
+            if (score < 0) score = 0;
+            if (!isMuted) {
+              pointMinusSound.currentTime = 0;
+              pointMinusSound.play();
+            }
+            player.vy = player.jumpPower;
+            player.jumping = true;
+            player.rot = -35 * Math.PI / 180;
+            jumpApexReached = false;
+            jumpHangStart = 0;
+            points.forEach(other => {
+              if (!other.bounceState && !other.toRemove) {
+                other.bounceState = {
+                  vy: -9 - Math.random()*2,
+                  vx: (Math.random()*6)-3,
+                  rot: 0,
+                  spinSpeed: 0.4 + Math.random()*0.2,
+                  time: 0
+                };
+              }
+            });
+            if (!isMuted) {
+              pointMinusSound.currentTime = 0;
+              pointMinusSound.play();
+            }
+          } else if (point.enemy === 'seagull') {
+            point.spinState = {rot: 0, vy: -3, vx: 2, spinSpeed: 0.35, time: 0};
+            point.collected = true;
+            score += 3;
+            if (!isMuted) {
+              quackSound.currentTime = 0;
+              quackSound.play();
+            }
+          } else {
+            point.collected = true;
+            if (point.special) {
+              score += 10;
+              if (!isMuted) {
+                powerupSound.currentTime = 0;
+                powerupSound.play();
+              }
+            } else {
+              score += 1;
+              if (!isMuted) {
+                pointPlusSound.currentTime = 0;
+                pointPlusSound.play();
+              }
+            }
+          }
+        }
+      }
+    });
+    points = points.filter(p => !p.toRemove);
+
+    if (assets.jetski) {
+      ctx.save();
+      ctx.translate(PLAYER_DRAW_X + player.width / 2, player.y + player.height / 2);
+      ctx.rotate(player.rot);
+      ctx.drawImage(
+        assets.jetski,
+        -player.width / 2, -player.height / 2,
+        player.width, player.height
+      );
+      ctx.restore();
+    }
+
+    ctx.font = "bold 40px 'Press Start 2P', sans-serif";
+    ctx.fillStyle = "#e51050";
+    ctx.textAlign = "left";
+    ctx.fillText(`Score: ${score}`, 120, 60);
+
+    ctx.font = "bold 34px 'Press Start 2P', sans-serif";
+    ctx.fillStyle = "#2463ad";
+    ctx.textAlign = "right";
+    ctx.fillText(`Time: ${Math.ceil(timer)}`, canvas.width - 40, 60);
+
+    updateTimer();
+    hideRestart();
+    startBtn.style.display = 'none';
+  }
+  else if (gameState === 'timedout' || gameState === 'gameover') {
+    drawOceanWaves();
+
+    if (assets.jetski) {
+      ctx.save();
+      ctx.translate(PLAYER_DRAW_X + player.width / 2, player.y + player.height / 2);
+      ctx.rotate(player.rot);
+      ctx.drawImage(
+        assets.jetski,
+        -player.width / 2, -player.height / 2,
+        player.width, player.height
+      );
+      ctx.restore();
+    }
+    points.forEach(point => {
+      let px = point.x - worldOffset;
+      if (point.special && !point.enemy) {
+        ctx.save();
+        ctx.globalAlpha = 0.6;
+        ctx.beginPath();
+        ctx.arc(px + 25, point.y + 25, 35, 0, Math.PI * 2);
+        ctx.fillStyle = 'gold';
+        ctx.shadowColor = 'yellow';
+        ctx.shadowBlur = 30;
+        ctx.fill();
+        ctx.restore();
+      }
+      let img = assets.points;
+      if (point.enemy === 'turtle') img = assets.turtle;
+      if (point.enemy === 'seagull') img = assets.seagull;
+      ctx.drawImage(img, px, point.y, 50, 50);
+    });
+
+    ctx.fillStyle = "#ffffffbb";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    if (gameState === 'timedout') {
+      ctx.font = "bold 62px 'Press Start 2P', sans-serif";
+      ctx.fillStyle = "#2463ad";
+      ctx.textAlign = "center";
+      ctx.fillText("⏰ Time's Up! ⏰", canvas.width / 2, canvas.height / 2 - 60);
+
+      ctx.font = "bold 40px 'Press Start 2P', sans-serif";
+      ctx.fillStyle = "#e51050";
+      ctx.fillText(`Score: ${score}`, canvas.width / 2, canvas.height / 2 + 16);
+      showRestart();
+    } else {
+      ctx.font = "bold 72px 'Press Start 2P', sans-serif";
+      ctx.fillStyle = "#ff6c6c";
+      ctx.textAlign = "center";
+      ctx.fillText("🏆 You Win! 🏆", canvas.width / 2, canvas.height / 2);
+
+      ctx.font = "bold 40px 'Press Start 2P', sans-serif";
+      ctx.fillStyle = "#e51050";
+      ctx.fillText(`Score: ${score}`, canvas.width / 2, canvas.height / 2 + 80);
+      hideRestart();
+    }
+    startBtn.style.display = 'none';
+  }
+
+  requestAnimationFrame(gameLoop);
+}
+gameLoop();
+</script>
+</body>
+</html>
