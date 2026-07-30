@@ -11,7 +11,7 @@
    font-size:2em; background:#ff6c6c; color:white; border:none; border-radius:10px;
    padding:16px 42px; cursor:pointer; z-index:2; box-shadow:0 4px 16px #e51050aa;
  }
- #startBtn {top:57%;}
+ #startBtn {top:78%;}
  #muteBtn {
    position:absolute; top:18px; right:36px; padding:12px 35px;
    font-size:1.3em; background:#1671b9; color:white; border:none; border-radius:14px;
@@ -351,9 +351,6 @@ function gameLoop() {
     ctx.fillStyle = "#ff6c6c";
     ctx.textAlign = "center";
     ctx.fillText("CHESKY JET SKI", canvas.width / 2, 110);
-    ctx.font = "bold 36px 'Press Start 2P', sans-serif";
-    ctx.fillStyle = "#fff";
-    ctx.fillText("Press SPACE or Start to begin", canvas.width / 2, canvas.height / 2 + 120);
     startBtn.style.display = 'block';
     hideRestart();
     if (!isMuted && music.paused) startMusicForState();
